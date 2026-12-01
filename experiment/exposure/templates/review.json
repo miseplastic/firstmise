@@ -1,5 +1,6 @@
 {
   "manifest_sha256": "REPLACE_AFTER_FINAL_CSV",
+  "gt_review_mode": "human_full",
   "groups_reviewed": {"approved": false, "reviewer": "", "evidence": ""},
   "gt_reviewed": {"approved": false, "reviewer": "", "evidence": ""},
   "split_reviewed": {"approved": false, "reviewer": "", "evidence": ""},

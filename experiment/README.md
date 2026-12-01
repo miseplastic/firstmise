@@ -55,11 +55,35 @@ python -m unittest discover -s tests -v
 | `control_id` | Test마다 독립 Train 원본 하나의 image_id. 중복 사용 금지. 나머지는 빈칸 |
 | `image_path`, `label_path` | CSV 위치 기준 상대 경로 또는 실제 절대 경로 |
 | `image_sha256`, `label_sha256` | 검수한 실제 파일 SHA-256. 변경 시 재검토 기록·CSV 갱신 |
-| `review_status`, `reviewer` | Test·Val·선택 대조는 `reviewed` 및 실제 검토자. 나머지도 검수 범위를 사실대로 기록 |
+| `review_status`, `reviewer` | 기본 모드에서 Test·Val·선택 대조는 `reviewed`와 실제 검토자를 넣는다. 승인된 혼합 모드에서 AI만 본 행은 `ai_reviewed`와 실제 사용한 AI 검수 출처를 넣는다. |
 
 박도현의 최종 split/A-B·대조표를 이 형식으로 연결한다. 코드가 A/B를 다시 뽑거나 대조를 자동 선정하지 않는다. Test 양쪽과 Val 전체에 AP 계산용 GT가 있어야 한다. 그룹에 GT가 없는 재표집이 나오면 해당 AP 구간은 미보고 상태로 표시한다.
 
 템플릿 [review.json](exposure/templates/review.json)의 `approved`는 기본 false다. 담당자가 실제 완료한 `groups_reviewed`, `gt_reviewed`, `split_reviewed`, `control_reviewed`, `train_known_errors_resolved`에 대해 검토자와 존재하는 근거 파일 경로를 기록한다. AI 코드가 사람 검수를 승인하지 않는다. `manifest_sha256`에는 최종 CSV 파일 해시를 넣는다.
+
+기본 모드 `human_full`은 기존 전수 검수 규칙을 적용한다. 팀에서 혼합 검수를 승인했으면 `gt_review_mode`를 `mixed`로 지정하고, 기존 다섯 승인 항목을 유지한다. 혼합 모드의 `gt_reviewed`에는 실제 팀 승인자의 이름과 승인한 검수 범위를 넣는다. 아래는 입력 구조 예시이며 승인 전 상태다.
+
+```json
+{
+  "approved": false,
+  "reviewer": "",
+  "scope_notes": "",
+  "required_human_ids": [],
+  "required_human_excluded_ids": [],
+  "evidence": "evidence/mixed_gt_review.json"
+}
+```
+
+`scope_notes`에는 사람이 확인할 수정·제외 사례와 일반 판정 표본의 선정 기준 및 실제 범위를 적는다. 현재 manifest에 들어 있는 필수 사람 확인 대상은 `required_human_ids`, 학습용으로 제외된 필수 사람 확인 대상은 `required_human_excluded_ids`에 넣는다. 빈 목록은 해당 범주에 필수 대상이 없다고 팀이 합의한 경우에 사용한다.
+
+근거 JSON은 `records`와 `exclusions` 배열을 포함한다. `records`에는 Test·Val·선택 대조 전원과 팀이 지정한 필수 사람 검수 대상을 한 행씩 넣는다. `exclusions`에는 제외 판정 근거를 모은다.
+
+| 배열 | 항목 |
+| --- | --- |
+| `records` | `image_id`, `image_sha256`, `label_sha256`, `method` (`human` 또는 `ai`), `reviewer`, `decision` (`keep`), `basis` |
+| `exclusions` | `image_id`, `method`, `reviewer`, `decision` (`exclude`), `basis` |
+
+`basis`에는 어느 기록에 근거하는지 식별할 수 있는 정보와 판정 근거를 적는다. 수정한 라벨은 해당 버전을 확인하고 나서 `keep`으로 기록한다. 이전 라벨에 대한 AI 기록을 새 해시로 덮어쓰면 안 된다. 팀이 필수로 정한 사람 확인에서 AI 판정을 사람 확인으로 인정하지 않는다. 입력 생성 시 근거 파일을 번들에 복사하고 `plan.json`의 `gt_review_coverage`에 본실험 필수 대상의 사람·AI 검수 수를 저장한다. 승인된 새 번들에서 파일럿을 다시 실행한다.
 
 ### 고정 입력 만들기·확인
 
@@ -133,6 +157,9 @@ RUN_ROOT="$REPO/experiment/.runtime/exposure_v001"
 예측 worker는 conf0.001·NMS IoU0.6·max_det300·FP32·TTA끔·GT혼합끔으로 고정한다. official process_batch·ap_per_class를 직접 사용하며 매칭·AP 대조 실패, NMS 시간 초과, 이미지 누락이면 export 완료를 만들지 않는다. 완료된 0개 예측은 JSONL에 빈 predictions로 남긴다. 최대 검출 상한 도달은 analysis.json에서 확인한다.
 
 ## 6. 중단·재실행
+
+- `run_feature4_job.sh all BUNDLE RUN_ROOT YOLO CONDA_INIT`은 한 GPU 작업에서 파일럿 학습·추론·분석을 실행한 다음, 검사를 통과하면 바로 12회 본학습·추론·분석으로 이어진다. 파일럿만 먼저 확인할 때는 `all` 대신 `pilot`을 사용한다. 서버의 예약 시간 제한에 맞는 작업 시간을 요청한다.
+- 작업이 종료되면 GPU 스케줄러에서 실패 원인을 먼저 확인한다. 같은 입력·출력 경로를 쓰는 셸 명령 뒤에 `--retry-failed`를 붙이면 완료된 학습·예측·분석은 검증 후 재사용하고, 중단된 학습은 해당 조건·시드를 새 시도로 다시 시작한다. 분석은 임시 시도 폴더에 계산해 완료 후에만 결과 디렉터리로 옮긴다.
 
 - 실행 완료는 재사용하되 입력·가중치·코드 해시가 달라지면 거절한다. 변경된 실험은 새 bundle·project 버전으로 시작한다.
 - 실패한 학습·예측 로그를 확인한 후 동일 명령에 `--retry-failed`를 추가한다. 새 attempt에 저장해 이전 기록을 보존한다. 종료된 성공 시도를 새 시드로 교체하지 않는다.

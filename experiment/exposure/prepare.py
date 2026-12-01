@@ -1,7 +1,8 @@
-"""Build immutable four-condition inputs from human-reviewed CSV and review evidence."""
+"""Build immutable four-condition inputs with an approved GT review policy."""
 import argparse
 import shutil
 import tempfile
+from collections import Counter
 from pathlib import Path
 from PIL import Image, ImageOps
 from .common import (CONDITIONS, boxes, digest, read_csv, read_json, require, write_csv, write_json)
@@ -9,6 +10,73 @@ from .common import (CONDITIONS, boxes, digest, read_csv, read_json, require, wr
 FIELDS = ('image_id', 'group_id', 'split', 'ab', 'control_id', 'image_path', 'label_path',
           'image_sha256', 'label_sha256', 'review_status', 'reviewer')
 GATES = ('groups_reviewed', 'gt_reviewed', 'split_reviewed', 'control_reviewed', 'train_known_errors_resolved')
+
+
+def review_coverage(rows, controls, gate, review_dir):
+    required = {r['image_id'] for r in rows
+                if r['split'] in ('val', 'test') or r['image_id'] in controls}
+    mode = gate.get('gt_review_mode', 'human_full')
+    require(mode in ('human_full', 'mixed'), 'Unknown GT review mode')
+    if mode == 'human_full':
+        for r in rows:
+            if r['image_id'] in required:
+                require(r['review_status'] == 'reviewed' and r['reviewer'].strip(),
+                        f'GT not reviewed: {r["image_id"]}')
+        return dict(mode=mode, required_rows=len(required), human_reviewed=len(required), ai_reviewed=0)
+
+    approval = gate['gt_reviewed']
+    require(isinstance(approval.get('scope_notes'), str) and approval['scope_notes'].strip(),
+            'Mixed review needs the approved human-review scope and sampling rule')
+    evidence = read_json(review_dir/approval['evidence'])
+    ids = {r['image_id']: r for r in rows}
+    targets = {}
+    for field in ('required_human_ids', 'required_human_excluded_ids'):
+        values = approval.get(field)
+        require(isinstance(values, list) and all(isinstance(v, str) and v.strip() for v in values),
+                f'Mixed review needs an explicit {field} list')
+        targets[field] = set(values)
+        require(len(targets[field]) == len(values), f'Repeated IDs in {field}')
+    human_ids = targets['required_human_ids']
+    excluded_ids = targets['required_human_excluded_ids']
+    require(human_ids <= ids.keys(), 'Human-review target missing from manifest')
+    require(not excluded_ids & ids.keys(), 'Required exclusion still present in manifest')
+    records, exclusions = {}, {}
+    for field, destination in [('records', records), ('exclusions', exclusions)]:
+        items = evidence.get(field)
+        require(isinstance(items, list), f'Mixed review evidence needs {field}')
+        for item in items:
+            require(isinstance(item, dict), f'Invalid mixed review item in {field}')
+            image_id = item.get('image_id')
+            require(isinstance(image_id, str) and image_id.strip() and image_id not in destination,
+                    f'Blank or duplicate ID in {field}')
+            require(item.get('method') in ('human', 'ai') and
+                    isinstance(item.get('reviewer'), str) and item['reviewer'].strip() and
+                    isinstance(item.get('basis'), str) and item['basis'].strip(),
+                    f'Missing review method, reviewer or basis: {image_id}')
+            destination[image_id] = item
+
+    require(required | human_ids <= records.keys(), 'Mixed review evidence missing required images')
+    require(records.keys() <= ids.keys(), 'Review record references image outside manifest')
+    require(not exclusions.keys() & ids.keys(), 'Excluded image still present in manifest')
+    require(excluded_ids <= exclusions.keys(), 'Missing evidence for required exclusions')
+    for image_id, item in exclusions.items():
+        require(item.get('decision') == 'exclude', f'Unresolved exclusion: {image_id}')
+        require(image_id not in excluded_ids or item['method'] == 'human',
+                f'Human exclusion review missing: {image_id}')
+    for image_id, item in records.items():
+        row = ids[image_id]
+        require(all(item.get(k) == row[k] for k in ('image_sha256', 'label_sha256')),
+                f'Review evidence hash mismatch: {image_id}')
+        require(item.get('decision') == 'keep', f'GT decision still open: {image_id}')
+        human = item['method'] == 'human'
+        expected_status = 'reviewed' if human else 'ai_reviewed'
+        require(row['review_status'] == expected_status and row['reviewer'].strip() == item['reviewer'].strip(),
+                f'Manifest and GT review evidence disagree: {image_id}')
+        require(image_id not in human_ids or human, f'Human GT review missing: {image_id}')
+    counts = Counter(records[i]['method'] for i in required)
+    return dict(mode=mode, required_rows=len(required), human_reviewed=counts['human'],
+                ai_reviewed=counts['ai'], required_human_targets=len(human_ids),
+                required_human_exclusions=len(excluded_ids))
 
 
 def prepare(manifest, review, out):
@@ -25,6 +93,15 @@ def prepare(manifest, review, out):
         require(item.get('approved') is True and str(item.get('reviewer', '')).strip(), f'Not reviewed: {key}')
         evidence = (review.parent/str(item.get('evidence', ''))).resolve()
         require(evidence.is_file(), f'Missing review evidence: {key}')
+    team_path = None
+    if 'team_approval' in gate:
+        team_path = (review.parent/gate['team_approval']).resolve()
+        require(team_path.is_file(), 'Missing team approval record')
+        team_approval = read_json(team_path)
+        require(team_approval.get('manifest_sha256') == gate['manifest_sha256'],
+                'Team approval belongs to a different manifest')
+        require(all(gate[key].get('approval_evidence') == gate['team_approval'] for key in GATES),
+                'Approval gates refer to different team records')
     group_splits, group_ab, hashes, paths = {}, {}, {}, set()
     for r in rows:
         require(r['split'] in ('train', 'val', 'test') and r['group_id'].strip(), 'Invalid split/group')
@@ -54,9 +131,7 @@ def prepare(manifest, review, out):
     controls = [r['control_id'] for r in test]
     require(len(set(controls)) == len(test), 'A control is used more than once')
     require(all(c in ids and ids[c]['split'] == 'train' for c in controls), 'Control must be independent Train')
-    for r in rows:
-        if r['split'] in ('val', 'test') or r['image_id'] in controls:
-            require(r['review_status'] == 'reviewed' and r['reviewer'].strip(), f'GT not reviewed: {r["image_id"]}')
+    coverage = review_coverage(rows, set(controls), gate, review.parent)
     require(sum(len(r['_boxes']) for r in test) and sum(len(r['_boxes']) for r in val), 'No GT for AP')
     common = [r for r in rows if r['split'] == 'train' and r['image_id'] not in controls]
     require(common, 'No common training images left')
@@ -106,6 +181,7 @@ def prepare(manifest, review, out):
                                      'label_sha256','review_status','reviewer')} | {'size':r['_size']} for r in rows]
         write_json(stage/'plan.json', dict(schema_version=1, conditions=list(CONDITIONS), records=records,
                    train_count=len(common)+len(test), gt_version=digest(manifest), review_sha256=digest(review),
+                   gt_review_coverage=coverage,
                    sizes={s:sum(r['split']==s for r in rows) for s in ('train','val','test')},
                    exposure_counts={c:sum(m['condition']==c and m['exposed'] for m in mappings) for c in CONDITIONS}))
         shutil.copyfile(manifest, stage/'reviewed_manifest.csv')
@@ -115,6 +191,8 @@ def prepare(manifest, review, out):
             dest=stage/'evidence'/f'{key}{p.suffix}'
             dest.parent.mkdir(exist_ok=True)
             shutil.copyfile(p,dest)
+        if team_path is not None:
+            shutil.copyfile(team_path, stage/'evidence/team_approval_record.json')
         write_json(stage/'bundle.lock.json', {'files':{p.relative_to(stage).as_posix():digest(p)
                    for p in sorted(stage.rglob('*')) if p.is_file()}})
         stage.rename(out)

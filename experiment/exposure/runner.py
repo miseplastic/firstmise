@@ -167,7 +167,8 @@ def main():
     if a.check:
         plan,sha=check_bundle(a.bundle)
         print(json.dumps({'bundle_sha256':sha,'train_count':plan['train_count'],'sizes':plan['sizes'],
-                          'exposure_counts':plan['exposure_counts']},indent=2));return
+                          'exposure_counts':plan['exposure_counts'],
+                          'gt_review_coverage':plan.get('gt_review_coverage')},indent=2));return
     require(a.yolov5 and a.project,'Need --yolov5 and --project')
     if a.predict:predict(a)
     else:

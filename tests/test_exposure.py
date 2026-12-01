@@ -148,6 +148,55 @@ class BundleTests(unittest.TestCase):
         rows=read_csv(self.manifest);rows[0]['group_id']=rows[-1]['group_id'];self.update(rows)
         with self.assertRaisesRegex(ValueError,'Group crosses split'):self.build()
 
+    def test_mixed_policy_preserves_scope_and_version_provenance(self):
+        rows = read_csv(self.manifest)
+        for row in rows[10:]:
+            row.update(review_status='ai_reviewed', reviewer='fixture AI')
+        self.update(rows)
+        with self.assertRaisesRegex(ValueError, 'GT not reviewed'):
+            self.build()
+        gate = read_json(self.review)
+        gate['gt_review_mode'] = 'mixed'
+        gate['gt_reviewed'].update(evidence='mixed.json', scope_notes='Synthetic sampling rule',
+                                   required_human_ids=['id8'], required_human_excluded_ids=['excluded'])
+        def record(row):
+            method = 'ai' if row['review_status'] == 'ai_reviewed' else 'human'
+            return {k: row[k] for k in ('image_id', 'image_sha256', 'label_sha256', 'reviewer')} | {
+                'method': method, 'decision': 'keep', 'basis': 'Synthetic review evidence'}
+        evidence = dict(records=[record(r) for r in rows if r['image_id'] not in ('id6', 'id7')],
+                        exclusions=[dict(image_id='excluded', method='human', reviewer='fixture',
+                                         decision='exclude', basis='Synthetic exclusion evidence')])
+        write_json(self.review, gate)
+        evidence_file = self.root/'mixed.json'
+        write_json(evidence_file, evidence)
+        for field, value, error in [
+            ('label_sha256', 'stale', 'Review evidence hash mismatch'),
+            ('decision', 'hold', 'GT decision still open'),
+        ]:
+            original = evidence['records'][-1][field]
+            evidence['records'][-1][field] = value
+            write_json(evidence_file, evidence)
+            with self.assertRaisesRegex(ValueError, error):
+                self.build()
+            evidence['records'][-1][field] = original
+        evidence['exclusions'][0]['method'] = 'ai'
+        write_json(evidence_file, evidence)
+        with self.assertRaisesRegex(ValueError, 'Human exclusion review missing'):
+            self.build()
+        evidence['exclusions'][0]['method'] = 'human'
+        write_json(evidence_file, evidence)
+        gate['gt_reviewed']['required_human_ids'] = ['id10']
+        write_json(self.review, gate)
+        with self.assertRaisesRegex(ValueError, 'Human GT review missing'):
+            self.build()
+        gate['gt_reviewed']['required_human_ids'] = ['id8']
+        write_json(self.review, gate)
+        bundle = self.build()
+        plan, _ = check_bundle(bundle)
+        self.assertEqual(plan['gt_review_coverage']['human_reviewed'], 8)
+        self.assertEqual(plan['gt_review_coverage']['ai_reviewed'], 6)
+        self.assertEqual(read_json(bundle/'evidence/gt_reviewed.json'), evidence)
+
     def test_group_cross_ab_rejected(self):
         rows=read_csv(self.manifest);rows[10]['group_id']=rows[13]['group_id'];self.update(rows)
         with self.assertRaisesRegex(ValueError,'Group crosses A/B'):self.build()
