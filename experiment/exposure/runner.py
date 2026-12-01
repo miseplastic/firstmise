@@ -31,7 +31,7 @@ def execute(command, log, cwd):
 
 def validate_training(directory, epochs):
     opt=load_settings(directory/'opt.yaml');hyp=load_settings(directory/'hyp.yaml')
-    expected=dict(epochs=epochs,batch_size=4,imgsz=640,noautoanchor=True,patience=0)
+    expected=dict(epochs=epochs,batch_size=4,imgsz=640,noautoanchor=True,patience=0,noplots=True)
     for key,value in expected.items(): require(opt.get(key)==value,f'Training option mismatch: {key}')
     require(hyp.get('fliplr')==0,'Stored fliplr is not zero')
     with (directory/'results.csv').open(newline='') as stream: rows=list(csv.DictReader(stream))
@@ -101,7 +101,8 @@ def train(a):
             command=[sys.executable,'-u',yolo/'train.py','--data',data,'--weights',a.weights.resolve(),
                      '--cfg',yolo/'models/yolov5s.yaml','--hyp',project/'hyp.yaml','--epochs',str(epochs),
                      '--batch-size','4','--imgsz','640','--workers',str(a.workers),'--device',a.device,
-                     '--seed',str(seed),'--noautoanchor','--patience','0','--project',parent,'--name',attempt_name]
+                     '--seed',str(seed),'--noautoanchor','--patience','0','--noplots',
+                     '--project',parent,'--name',attempt_name]
             start=datetime.datetime.now(datetime.timezone.utc)
             try:
                 execute(command,parent/f'{attempt_name}.log',yolo)

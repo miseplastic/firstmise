@@ -30,11 +30,18 @@ fi
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEIGHTS="$YOLO/yolov5s.pt"
 cd "$REPO"
-python -c 'import torch; assert torch.cuda.is_available(), "No allocated CUDA GPU"; print(torch.cuda.get_device_name(0))'
-python experiment/run_training.py --bundle "$BUNDLE" --check
 mkdir -p "$RUN_ROOT"
 exec 9>"$RUN_ROOT/.job.lock"
 flock -n 9 || { echo "Another job is using $RUN_ROOT" >&2; exit 1; }
+# Compute nodes may mount the usual home configuration directory read-only.
+export YOLO_CONFIG_DIR="$RUN_ROOT/.ultralytics"
+export MPLCONFIGDIR="$RUN_ROOT/.matplotlib"
+mkdir -p "$YOLO_CONFIG_DIR" "$MPLCONFIGDIR"
+test -w "$YOLO_CONFIG_DIR" && test -w "$MPLCONFIGDIR" || {
+  echo "GPU job configuration directories must be writable: $RUN_ROOT" >&2; exit 1;
+}
+python -c 'import torch; assert torch.cuda.is_available(), "No allocated CUDA GPU"; print(torch.cuda.get_device_name(0))'
+python experiment/run_training.py --bundle "$BUNDLE" --check
 
 run_stage() {
   local mode="$1" project="$RUN_ROOT/$1" attempt

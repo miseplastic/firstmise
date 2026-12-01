@@ -287,7 +287,9 @@ class BundleTests(unittest.TestCase):
         def fake_execute(command,log,cwd):
             directory=Path(command[command.index('--project')+1])/command[command.index('--name')+1]
             (directory/'weights').mkdir(parents=True)
-            write_json(directory/'opt.yaml',dict(epochs=1,batch_size=4,imgsz=640,noautoanchor=True,patience=0,seed=101,resume=False))
+            self.assertIn('--noplots', command)
+            write_json(directory/'opt.yaml',dict(epochs=1,batch_size=4,imgsz=640,noautoanchor=True,patience=0,
+                                                noplots=True,seed=101,resume=False))
             write_json(directory/'hyp.yaml',{'fliplr':0})
             write_csv(directory/'results.csv',[{'epoch':0}]);(directory/'weights/last.pt').write_bytes(b'fake trained')
         with patch.object(runner,'check_yolo',return_value=YOLO_COMMIT),patch.object(runner,'execute',side_effect=RuntimeError('synthetic failure')):

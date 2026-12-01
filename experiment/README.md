@@ -146,6 +146,8 @@ RUN_ROOT="$REPO/experiment/.runtime/exposure_v001"
 
 기본 Job 스크립트는 학습 12회 후 저장·분석한다. 실행기를 직접 사용할 때는 완료한 조건·시드를 `--condition 0 --seed 101`처럼 선택해 먼저 `--predict`할 수 있다. 같은 프로젝트를 동시에 실행하지 않는다.
 
+GPU 작업은 선택적인 YOLO 학습 그림을 `--noplots`로 끈다. 학습 수치와 가중치, Val/Test 예측·분석은 계속 저장한다. 계산 노드의 홈 설정 폴더 대신 `RUN_ROOT` 아래의 쓰기 가능한 폴더를 Ultralytics와 Matplotlib 설정에 사용한다.
+
 ## 5. 결과 읽기
 
 `$RUN_ROOT/main/analysis/`:
