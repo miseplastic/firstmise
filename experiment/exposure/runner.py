@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from .common import (CONDITIONS, SEEDS, check_bundle, check_yolo, digest, load_settings,
+from .common import (CONDITIONS, SEEDS, YOLO_SNAPSHOT, check_bundle, check_yolo, digest, load_settings,
                      read_json, require, source_hashes, write_json)
 
 
@@ -49,6 +49,8 @@ def validate_pilot(report,config):
     for key in ('bundle_sha256','yolo_commit','weights_sha256','pipeline_sources','batch','imgsz',
                 'base_hyp_sha256','anchors_sha256','device','workers'):
         require(previous[key]==config[key],f'Pilot no longer matches: {key}')
+    require(previous.get('yolo_snapshot_sha256') == config.get('yolo_snapshot_sha256'),
+            'Pilot used a different YOLO snapshot')
     for path,sha in meta['artifacts'].items():
         require(digest(report.parent/path)==sha,'Pilot analysis output changed')
 
@@ -62,6 +64,9 @@ def train(a):
                 pipeline_sources=source_hashes(),pilot=a.pilot,epochs=epochs,batch=4,imgsz=640,workers=a.workers,
                 device=a.device,anchors_sha256=digest(yolo/'models/yolov5s.yaml'),
                 base_hyp_sha256=digest(yolo/'data/hyps/hyp.scratch-low.yaml'))
+    snapshot = yolo/YOLO_SNAPSHOT
+    if snapshot.is_file():
+        config['yolo_snapshot_sha256'] = digest(snapshot)
     if not a.pilot:validate_pilot(a.pilot_report,config)
     with project_lock(project):
         if (project/'config.json').exists():require(read_json(project/'config.json')==config,'Project configuration changed; use a new project')
@@ -119,6 +124,9 @@ def predict(a):
     with project_lock(project):
         config=read_json(project/'config.json')
         require(config['bundle_sha256']==bhash and config['pipeline_sources']==source_hashes(),'Inputs/code changed')
+        snapshot = yolo/YOLO_SNAPSHOT
+        require(config.get('yolo_snapshot_sha256') == (digest(snapshot) if snapshot.is_file() else None),
+                'YOLO snapshot differs from training')
         registry=read_json(project/'registry.json')
         selected=[(c,s) for s in (a.seed or SEEDS) for c in (a.condition or CONDITIONS)]
         if config['pilot']:selected=[('0',101)]

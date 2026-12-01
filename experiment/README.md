@@ -100,6 +100,14 @@ python experiment/run_training.py --bundle experiment/.inputs/exposure_v001 --ch
 
 ## 3. GPU pilot: 먼저 1에포크 전 과정 확인
 
+GPU 노드에서 `git`을 찾지 못하면 로그인 노드에서 아래 명령으로 고정 YOLO 소스의 스냅샷을 만든다. 이 명령은 원본 체크아웃의 커밋·변경 여부·가중치를 검사하고, 커밋의 파일만 별도 폴더에 복사한다. GPU 작업의 YOLO 경로에는 이 폴더를 전달한다. GPU에서는 파일별 해시와 초기 가중치 해시를 확인하며 원본 YOLO 체크아웃을 수정하지 않는다.
+
+```bash
+python -m experiment.exposure.yolo_snapshot \
+  --yolov5 "$YOLO" --out "$REPO/experiment/.inputs/yolov5_9777cd00_verified"
+YOLO="$REPO/experiment/.inputs/yolov5_9777cd00_verified"
+```
+
 서버 로그인 노드에서 모델을 학습하지 않고 기존 `jobsubmit` 방식으로 GPU에 제출한다. 아래 30분은 **pilot의 실행 제한**이며 인수인계 마감 시각이 아니다.
 
 ```bash

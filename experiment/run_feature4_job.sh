@@ -23,6 +23,10 @@ source "$CONDA_INIT"
 conda activate "$ENV_NAME"
 set -u
 export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [[ -f "$YOLO/.feature4-yolo-snapshot.json" ]]; then
+  # YOLO's optional GitPython metadata is empty for the verified exported source tree.
+  export GIT_PYTHON_REFRESH=quiet
+fi
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEIGHTS="$YOLO/yolov5s.pt"
 cd "$REPO"

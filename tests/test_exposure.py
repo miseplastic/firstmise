@@ -16,7 +16,7 @@ from exposure.common import (CONDITIONS,SEEDS,YOLO_COMMIT,boxes,check_bundle,dig
 from exposure.prepare import prepare,GATES,FIELDS
 from exposure.metrics import average_precision,matches,count_metrics,choose_threshold
 from exposure.analyze import bootstrap,compare,group_draw,analyze
-from exposure import runner
+from exposure import common, runner
 
 
 def fixture(directory):
@@ -147,6 +147,24 @@ class BundleTests(unittest.TestCase):
     def test_group_cross_split_rejected(self):
         rows=read_csv(self.manifest);rows[0]['group_id']=rows[-1]['group_id'];self.update(rows)
         with self.assertRaisesRegex(ValueError,'Group crosses split'):self.build()
+
+    def test_verified_yolo_snapshot_needs_no_git_and_detects_changes(self):
+        checkout = self.root/'snapshot'
+        names = ['train.py', 'models/yolov5s.yaml', 'utils/general.py',
+                 'data/hyps/hyp.scratch-low.yaml', 'yolov5s.pt']
+        for name in names:
+            path = checkout/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding='utf-8')
+        files = {name:digest(checkout/name) for name in names}
+        write_json(checkout/common.YOLO_SNAPSHOT, dict(schema_version=1, commit=YOLO_COMMIT, files=files))
+        weights = checkout/'yolov5s.pt'
+        with patch.object(common, 'WEIGHTS_SHA', files['yolov5s.pt']), \
+                patch.object(common.subprocess, 'check_output', side_effect=FileNotFoundError('git')):
+            self.assertEqual(common.check_yolo(checkout, weights), YOLO_COMMIT)
+            (checkout/'train.py').write_text('different code', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'YOLO snapshot file changed'):
+                common.check_yolo(checkout, weights)
 
     def test_mixed_policy_preserves_scope_and_version_provenance(self):
         rows = read_csv(self.manifest)
