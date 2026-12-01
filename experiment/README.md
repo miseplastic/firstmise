@@ -102,6 +102,8 @@ python experiment/run_training.py --bundle experiment/.inputs/exposure_v001 --ch
 
 GPU 노드에서 `git`을 찾지 못하면 로그인 노드에서 아래 명령으로 고정 YOLO 소스의 스냅샷을 만든다. 이 명령은 원본 체크아웃의 커밋·변경 여부·가중치를 검사하고, 커밋의 파일만 별도 폴더에 복사한다. GPU 작업의 YOLO 경로에는 이 폴더를 전달한다. GPU에서는 파일별 해시와 초기 가중치 해시를 확인하며 원본 YOLO 체크아웃을 수정하지 않는다.
 
+커밋에 포함된 마크다운 문서 심볼릭 링크는 실행에 사용하지 않으므로 복사 대상에서 제외하고 스냅샷 기록에 남긴다. 실행 파일과 설정 파일은 해시 검증 대상이다.
+
 ```bash
 python -m experiment.exposure.yolo_snapshot \
   --yolov5 "$YOLO" --out "$REPO/experiment/.inputs/yolov5_9777cd00_verified"

@@ -1,10 +1,12 @@
 import csv
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import subprocess
+import tarfile
 import unittest
 from unittest.mock import patch
 import numpy as np
@@ -16,7 +18,7 @@ from exposure.common import (CONDITIONS,SEEDS,YOLO_COMMIT,boxes,check_bundle,dig
 from exposure.prepare import prepare,GATES,FIELDS
 from exposure.metrics import average_precision,matches,count_metrics,choose_threshold
 from exposure.analyze import bootstrap,compare,group_draw,analyze
-from exposure import common, runner
+from exposure import common, runner, yolo_snapshot
 
 
 def fixture(directory):
@@ -165,6 +167,52 @@ class BundleTests(unittest.TestCase):
             (checkout/'train.py').write_text('different code', encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'YOLO snapshot file changed'):
                 common.check_yolo(checkout, weights)
+
+    def test_snapshot_archive_documents_links_are_never_followed(self):
+        checkout = self.root/'checkout'
+        checkout.mkdir()
+        weights = checkout/'yolov5s.pt'
+        weights.write_bytes(b'test weights')
+        paths = ['train.py', 'models/yolov5s.yaml', 'utils/general.py',
+                 'data/hyps/hyp.scratch-low.yaml']
+
+        def export_archive(command, **kwargs):
+            target = next(arg.removeprefix('--output=') for arg in command if arg.startswith('--output='))
+            with tarfile.open(target, 'w') as archive:
+                for path in paths:
+                    content = path.encode()
+                    member = tarfile.TarInfo(path)
+                    member.size = len(content)
+                    archive.addfile(member, io.BytesIO(content))
+                link = tarfile.TarInfo('CLAUDE.md')
+                link.type = tarfile.SYMTYPE
+                link.linkname = 'AGENTS.md'
+                archive.addfile(link)
+                if 'unexpected' in kwargs_flag:
+                    link = tarfile.TarInfo('utils/missing.py')
+                    link.type = tarfile.SYMTYPE
+                    link.linkname = '../elsewhere.py'
+                    archive.addfile(link)
+
+        kwargs_flag = []
+        snapshot = self.root/'verified'
+        real_check = common.check_yolo
+        def check(directory, weights):
+            if directory != checkout:
+                return real_check(directory, weights)
+            return YOLO_COMMIT
+
+        with patch.object(yolo_snapshot, 'check_yolo', side_effect=check), \
+                patch.object(common, 'WEIGHTS_SHA', digest(weights)), \
+                patch.object(yolo_snapshot.subprocess, 'run', side_effect=export_archive):
+            self.assertEqual(yolo_snapshot.create_snapshot(checkout, snapshot), snapshot)
+            self.assertFalse((snapshot/'CLAUDE.md').exists())
+            self.assertEqual(read_json(snapshot/common.YOLO_SNAPSHOT)['skipped_doc_links'], ['CLAUDE.md'])
+            kwargs_flag.append('unexpected')
+            failed = self.root/'bad'
+            with self.assertRaisesRegex(ValueError, 'Unexpected archive entry: utils/missing.py'):
+                yolo_snapshot.create_snapshot(checkout, failed)
+            self.assertFalse(failed.exists())
 
     def test_mixed_policy_preserves_scope_and_version_provenance(self):
         rows = read_csv(self.manifest)

@@ -24,12 +24,18 @@ def create_snapshot(repo, out):
                         f'--output={archive}', YOLO_COMMIT], check=True)
         stage = temp/'snapshot'
         stage.mkdir()
+        skipped_doc_links = []
         with tarfile.open(archive) as tar:
             for member in tar:
                 path = PurePosixPath(member.name)
                 require(not path.is_absolute() and '..' not in path.parts and '\\' not in member.name,
                         f'Unexpected archive path: {member.name}')
                 if member.isdir():
+                    continue
+                # Some upstream agent guides are aliases in the Git tree. They
+                # are not used at runtime. Never follow archive symlinks.
+                if member.issym() and path.suffix.lower() == '.md':
+                    skipped_doc_links.append(path.as_posix())
                     continue
                 require(member.isfile(), f'Unexpected archive entry: {member.name}')
                 target = stage/member.name
@@ -38,7 +44,8 @@ def create_snapshot(repo, out):
                     shutil.copyfileobj(source, result)
         shutil.copyfile(weights, stage/'yolov5s.pt')
         files = {p.relative_to(stage).as_posix(): digest(p) for p in sorted(stage.rglob('*')) if p.is_file()}
-        write_json(stage/YOLO_SNAPSHOT, dict(schema_version=1, commit=YOLO_COMMIT, files=files))
+        write_json(stage/YOLO_SNAPSHOT, dict(schema_version=1, commit=YOLO_COMMIT, files=files,
+                                             skipped_doc_links=sorted(skipped_doc_links)))
         check_yolo(stage, stage/'yolov5s.pt')
         stage.rename(out)
     return out
